@@ -505,11 +505,15 @@
   /* 和聲作業的作答卷：只印數字與記號，數字欄正對低音（右邊的記號不佔寬度） */
   function fbHwHtml(f) { return (f && f.rows.length) ? fbStack(f.rows, 'fb-hw') : ''; }
 
-  function renderGrand(item, mode, d) {
+  function renderGrand(item, mode, d, opt) {
     var k = d.k, W = contentPx(d) / k;
     var ms = item.measures, n = ms.length;
-    var br = grandBreaks(n), lines = [], s0 = 0;
+    /* v112.13（作者）：可以自訂換行（點小節線／每行小節數）；預設照原本（10 小節以內一行、12 小節 6＋6） */
+    var br = (item.breaks || (item.perLine ? defaultBreaks(n, item.perLine) : grandBreaks(n))).filter(function (b) { return b > 0 && b < n; }).sort(function (a, b) { return a - b; });
+    item.shownBreaks = br.slice();
+    var lines = [], s0 = 0;
     br.concat([n]).forEach(function (b) { lines.push([s0, b]); s0 = b; });
+    var refPer = lines.reduce(function (m, ln) { return Math.max(m, ln[1] - ln[0]); }, 1);   // 只有 1 小節的行不拉滿：寬度＝最長那一行的一小節
     var keySpec = FIFTHS_KEY[String(ms[0].fifths || 0)];
     var pre0 = preWidth('treble', 'C', keySpec), pre1 = preWidth('treble', null, keySpec);   // v106.8：第一行加 C 拍號（作者）
     /* 每一行都補滿到右邊界（v106.4，作者：和其他題型對齊；12 小節 6＋6、單行的 6、8 小節也一樣） */
@@ -543,7 +547,7 @@
       var host = document.createElement('div'); sys.appendChild(host);
       var ctx = newCanvas(host, W, Hl, k);
       var pre = li ? pre1 : pre0;
-      var mW = (W - X0 - pre - 2) / (ln[1] - ln[0]);
+      var mW = (W - X0 - pre - 2) / ((ln[1] - ln[0] === 1 && lines.length > 1) ? refPer : (ln[1] - ln[0]));
       var right = X0 + pre + (ln[1] - ln[0]) * mW;
       var sT = stave(X0, yT, right - X0).addClef('treble'), sB = stave(X0, yB, right - X0).addClef('bass');
       if (keySpec !== 'C') { sT.addKeySignature(keySpec); sB.addKeySignature(keySpec); }
@@ -599,6 +603,20 @@
           var kb = overlay(sys, k, 0, numY, '', 'keyname');
           kb.innerHTML = '<span class="keyline"></span>調：';
         } else if (ans.key) overlay(sys, k, 0, numY, ans.key, 'keyname');
+      }
+      /* v112.13：換行用的點擊區（只在螢幕預覽） */
+      if (opt && opt.interactive) {
+        meta.bars.forEach(function (b) {
+          if (b.index >= n - 1) return;
+          var atB = b.index === ln[1] - 1;
+          var hit = document.createElement('div');
+          hit.className = 'barhit' + (atB ? ' at-break' : '');
+          hit.title = atB ? '點一下：併回上一行' : '點一下：從這裡換行';
+          hit.style.left = ((b.x1 - 7) * k) + 'px'; hit.style.top = ((top - 6) * k) + 'px';
+          hit.style.height = ((bot - top + 12) * k) + 'px';
+          hit.onclick = function () { opt.onBreak(b.index + 1); };
+          sys.appendChild(hit);
+        });
       }
       fitSvg(host, W, Hl, k);
       sys.__meta = meta;
@@ -658,11 +676,18 @@
 
   /* ---------- 聖詠和聲（v111）：譜由練習頁畫好（item.paper.blank／key，每行一張 SVG），這裡縮放到 A4 內容寬 ----------
      作答卷：低音挖空、級數列畫底線；解答卷：同一個版面，補上低音、級數寫在底線上。每行三小節由練習頁排好。 */
-  function renderChorale(item, mode, d) {
+  /* v112.12：聖詠和聲的換行位置（第幾個完整小節開始新的一行）。自訂（點小節線）＞每行小節數＞預設每行 3 小節 */
+  function chBreaks(item) {
+    if (item.breaks) return item.breaks.slice();
+    var q = item.data && item.data.q, n = q ? q.bars : 0, p = item.perLine || 3, out = [];
+    for (var k = p; k < n; k += p) out.push(k);
+    return out;
+  }
+  function renderChorale(item, mode, d, opt) {
     var cw = contentPx(d);
     if (!item.chSvg) {   // 譜還沒畫好（剛開啟考卷）：先放同樣高度的空白，maker.js 請練習頁畫好後會重排
       if (global.__makerNeedChorale) global.__makerNeedChorale();
-      var q = item.data && item.data.q, n = q ? Math.ceil(q.bars / 3) : 1, out = [];
+      var q = item.data && item.data.q, n = q ? chBreaks(item).length + 1 : 1, out = [];
       for (var i = 0; i < n; i++) { var ph = document.createElement('div'); ph.className = 'sys'; ph.style.height = (327 * cw / 1133) + 'px'; out.push(ph); }
       return out;
     }
@@ -674,6 +699,20 @@
       svg.setAttribute('width', cw.toFixed(2)); svg.setAttribute('height', (s.h * sc).toFixed(2));
       svg.style.width = cw.toFixed(2) + 'px'; svg.style.height = (s.h * sc).toFixed(2) + 'px'; svg.style.display = 'block';
       sys.style.height = (s.h * sc) + 'px';
+      /* v112.12：換行用的點擊區（只在螢幕預覽；整首最後一條小節線不放） */
+      if (opt && opt.interactive && s.bars) {
+        s.bars.forEach(function (b, bi) {
+          if (b.n >= s.nFull || b.n <= 0 || (bi > 0 && s.bars[bi - 1].n === b.n)) return;   // 弱起小節後面不放（弱起跟著第一行）
+          var atBreak = bi === s.bars.length - 1;
+          var hit = document.createElement('div');
+          hit.className = 'barhit' + (atBreak ? ' at-break' : '');
+          hit.title = atBreak ? '點一下：併回上一行' : '點一下：從這裡換行';
+          hit.style.left = (b.x * sc - 6) + 'px'; hit.style.top = (s.top * sc - 6) + 'px';
+          hit.style.height = ((s.bot - s.top) * sc + 12) + 'px';
+          hit.onclick = function () { opt.onBreak(b.n); };
+          sys.appendChild(hit);
+        });
+      }
       return sys;
     });
   }
@@ -686,14 +725,14 @@
     t.textContent = numState.item + '. ' + item.title + (global.__makerScoreText ? global.__makerScoreText(item.score) : '');
     box.appendChild(t);
     if (!item.measures && item.layout !== 'chorale') item.measures = parse(item.xml);
-    var systems = (item.layout === 'chorale') ? renderChorale(item, mode, d)
+    var systems = (item.layout === 'chorale') ? renderChorale(item, mode, d, opt)
                 : (item.layout === 'stack') ? [renderStackRow([item], [''], mode, d)]   // 出題預覽卡：單題
                 : (item.layout === 'cells') ? renderCells(item, mode, d, numState)
-                : (item.layout === 'grand') ? renderGrand(item, mode, d) : renderLines(item, mode, d, opt);
+                : (item.layout === 'grand') ? renderGrand(item, mode, d, opt) : renderLines(item, mode, d, opt);
     systems.forEach(function (s) { s.style.marginTop = d.sysGap + 'px'; box.appendChild(s); });
     return box;
   }
 
   global.Engrave = { renderStackRow: renderStackRow, STACK_PER_ROW: STACK_PER_ROW, debugNotes: null, setNeedK: function (v) { NEED_K = v; }, parse: parse, renderItem: renderItem, DENSITY: DENSITY, contentPx: contentPx, MM: MM,
-                     defaultBreaks: defaultBreaks, CELLS_PER_ROW: CELLS_PER_ROW };
+                     defaultBreaks: defaultBreaks, CELLS_PER_ROW: CELLS_PER_ROW, chBreaks: chBreaks };
 })(window);
